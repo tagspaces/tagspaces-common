@@ -1,7 +1,9 @@
 const fs = require("fs");
+const os = require("os");
 const pathJs = require("path");
 const {
   createIndex,
+  createIncrementalIndex,
   persistIndex: indexerPersistIndex,
   hasIndex,
   loadIndex,
@@ -11,6 +13,7 @@ const {
   addToIndex,
   removeFromIndex,
 } = require("@tagspaces/tagspaces-indexer");
+const ioNode = require("@tagspaces/tagspaces-common-node/io-node");
 const { cleanRootPath } = require("@tagspaces/tagspaces-common/paths");
 const {
   saveBinaryFilePromise,
@@ -633,5 +636,58 @@ describe("enhanceDirectoryIndex - additional cases", () => {
       undefined
     );
     expect(result[0].locationID).toBeUndefined();
+  });
+});
+
+describe("symlinked files are not indexed", () => {
+  const mode = ["loadMeta", "extractTextContent"];
+  let tmpRoot;
+  let param;
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(pathJs.join(os.tmpdir(), "ts-indexer-"));
+    const root = pathJs.join(tmpRoot, "location");
+    const outside = pathJs.join(tmpRoot, "private.txt");
+    fs.mkdirSync(root);
+    fs.writeFileSync(outside, "secret");
+    fs.writeFileSync(pathJs.join(root, "own.txt"), "public");
+    fs.symlinkSync(outside, pathJs.join(root, "link.txt"));
+    param = { path: root, listDirectoryPromise: ioNode.listDirectoryPromise };
+  });
+
+  afterEach(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  test("createIndex", async () => {
+    const index = await createIndex(param, mode);
+
+    expect(index.map((e) => e.path)).toEqual(["own.txt"]);
+  });
+
+  test("createIncrementalIndex removes them from an older index", async () => {
+    const [own] = await createIndex(param, mode);
+    const { textContent, ...ownEntry } = own;
+    const link = fs.lstatSync(pathJs.join(param.path, "link.txt"));
+
+    const { index, fullText, stats } = await createIncrementalIndex(
+      param,
+      mode,
+      [],
+      () => true,
+      [
+        ownEntry,
+        {
+          name: "link.txt",
+          path: "link.txt",
+          isFile: true,
+          size: link.size,
+          lmdt: link.mtimeMs,
+        },
+      ],
+      { "own.txt": textContent, "link.txt": ["secret"] },
+    );
+
+    expect(stats).toEqual({ added: 0, modified: 0, deleted: 1, unchanged: 1 });
+    expect(index.map((e) => e.path)).toEqual(["own.txt"]);
+    expect(fullText).toEqual({ "own.txt": textContent });
   });
 });

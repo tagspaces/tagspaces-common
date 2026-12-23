@@ -22,6 +22,29 @@ const AppConfig = require("./AppConfig");
 const picomatch = require("picomatch/posix");
 const { execFile } = require("child_process");
 
+/** How many entries of a folder are read at the same time while listing it */
+const MAX_CONCURRENT_STATS = 32;
+
+/**
+ * Hides a folder on Windows. Never rejects, the folder just stays visible.
+ * attrib is started by its absolute path: Windows looks for a bare name in the
+ * current folder first, so an attrib.exe planted there would be run instead.
+ */
+function hideFolderOnWindows(dirPath) {
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  return new Promise((resolve) => {
+    execFile(
+      systemRoot + "\\System32\\attrib.exe",
+      ["+h", dirPath],
+      { windowsHide: true },
+      (err) => {
+        if (err) console.warn("attrib error: " + err.message);
+        resolve();
+      },
+    );
+  });
+}
+
 /**
  * this is common module with io-node
  * @param fs
@@ -157,6 +180,32 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
   }
 
   /**
+   * Creates and hides the .ts folder a file is about to be written to. Only
+   * needed on Windows, elsewhere the leading dot hides the folder. Never
+   * rejects: if the folder cannot be created the write itself reports it.
+   */
+  async function ensureHiddenMetaFolder(filePath) {
+    if (!AppConfig.isWin) {
+      return;
+    }
+    const parts = filePath.split(dirSeparator);
+    const index = parts.lastIndexOf(AppConfig.metaFolder, parts.length - 2);
+    if (index < 1) {
+      return;
+    }
+    const metaPath = parts.slice(0, index + 1).join(dirSeparator);
+    try {
+      if (fs.existsSync(metaPath)) {
+        return;
+      }
+      await fs.mkdirp(metaPath);
+    } catch (e) {
+      return;
+    }
+    await hideFolderOnWindows(metaPath);
+  }
+
+  /**
    * @param param {path, lmdt} - last modified date; if provided will not saveFile if lmdt != file.lmdt
    * @param content
    * @param overwrite
@@ -168,15 +217,17 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
     const lmdt = getLmdt(param);
     return new Promise((resolve, reject) => {
       function saveFile(entry, tContent) {
-        fs.outputFile(entry.path, tContent, (error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          getPropertiesPromise(param).then((entryProps) => {
-            resolve({ ...entry, ...entryProps });
+        ensureHiddenMetaFolder(entry.path).then(() => {
+          fs.outputFile(entry.path, tContent, (error) => {
+            if (error) {
+              reject(error);
+              return;
+            }
+            getPropertiesPromise(param).then((entryProps) => {
+              resolve({ ...entry, ...entryProps });
+            });
+            //}
           });
-          //}
         });
       }
       function getDefaultFile() {
@@ -313,21 +364,8 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
     return new Promise((resolve) => {
       fs.readdir(metaPath, (error, entries) => {
         if (error) {
-          // Only create the .ts folder if its parent directory exists.
-          // Otherwise we'd resurrect directories that were deleted or
-          // create meta folders inside non-existent paths.
-          try {
-            if (fs.existsSync(path) && fs.statSync(path).isDirectory()) {
-              fs.ensureDirSync(metaPath);
-              if (AppConfig.isWin) {
-                execFile("attrib", ["+h", metaPath], (err) => {
-                  if (err) console.warn("attrib error: " + err.message);
-                });
-              }
-            }
-          } catch (e) {
-            // .ts folder could not be created — metadata will be skipped
-          }
+          // Listing must not create the .ts folder: it is created, hidden, by
+          // the first file written to it, see ensureHiddenMetaFolder
           resolve([]);
           return;
         }
@@ -464,6 +502,65 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
     }
   }
 
+  /** Fills in type, size and dates of a listed entry, following symlinks. */
+  async function readEntryProperties(eentry) {
+    const stats = await stat({ path: eentry.path });
+    if (stats) {
+      eentry.isFile = stats.isFile();
+      eentry.size = stats.size;
+
+      // Detect symlinks (lstat-based) and try to resolve target
+      // type so they classify correctly as file vs folder.
+      if (
+        typeof stats.isSymbolicLink === "function" &&
+        stats.isSymbolicLink()
+      ) {
+        eentry.isSymbolicLink = true;
+        try {
+          const targetStats = await new Promise((res) =>
+            fs.stat(eentry.path, (err, s) => res(err ? null : s)),
+          );
+          if (targetStats) {
+            eentry.isFile = targetStats.isFile();
+            if (typeof fs.realpath === "function") {
+              eentry.symlinkTargetPath = await new Promise((res) =>
+                fs.realpath(eentry.path, (err, p) =>
+                  res(err ? undefined : p),
+                ),
+              );
+            }
+          } else {
+            // Broken symlink: treat as folder-like so it stays
+            // visible but flagged.
+            eentry.isFile = false;
+            eentry.isBrokenSymlink = true;
+          }
+        } catch (_) {
+          eentry.isFile = false;
+          eentry.isBrokenSymlink = true;
+        }
+      }
+
+      // Helper function to extract timestamp from various formats
+      const getTimestamp = (msValue, dateValue) => {
+        return typeof msValue === "number"
+          ? msValue
+          : dateValue && typeof dateValue.getTime === "function"
+          ? dateValue.getTime()
+          : dateValue;
+      };
+
+      // last modified time (mtime)
+      eentry.lmdt = getTimestamp(stats.mtimeMs, stats.mtime);
+
+      // created time: prefer birthtimeMs -> ctimeMs -> fall back to Date objects -> finally lmdt
+      eentry.cdt =
+        getTimestamp(stats.birthtimeMs, stats.birthtime) ||
+        getTimestamp(stats.ctimeMs, stats.ctime) ||
+        eentry.lmdt;
+    }
+  }
+
   /**
    * @param param      param.extractPDFcontent need to exist
    * @param mode = ['extractTextContent','extractLinks','loadMeta','extractThumbPath']
@@ -494,7 +591,6 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
         ];
         const isMatch = allPatterns.length > 0 ? picomatch(allPatterns) : null;
         const separator = path.endsWith(dirSeparator) ? "" : dirSeparator;
-        let entryPath;
 
         fs.readdir(path, async (error, entries) => {
           if (error) {
@@ -505,77 +601,45 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
 
           if (entries) {
             for (const entry of entries) {
-              entryPath = path + separator + entry;
+              const entryPath = path + separator + entry;
 
               // Skip ignored patterns
               if (isMatch && (isMatch(entryPath) || isMatch(entry))) {
                 continue;
               }
 
-              const eentry = {
+              enhancedEntries.push({
                 name: entry,
                 path: entryPath,
                 tags: [],
                 meta: {},
-              };
+              });
+            }
 
-              try {
-                const stats = await stat({ path: entryPath });
-                if (stats) {
-                  eentry.isFile = stats.isFile();
-                  eentry.size = stats.size;
-
-                  // Detect symlinks (lstat-based) and try to resolve target
-                  // type so they classify correctly as file vs folder.
-                  if (
-                    typeof stats.isSymbolicLink === "function" &&
-                    stats.isSymbolicLink()
-                  ) {
-                    eentry.isSymbolicLink = true;
-                    try {
-                      const targetStats = await new Promise((res) =>
-                        fs.stat(entryPath, (err, s) => res(err ? null : s)),
-                      );
-                      if (targetStats) {
-                        eentry.isFile = targetStats.isFile();
-                        if (typeof fs.realpath === "function") {
-                          eentry.symlinkTargetPath = await new Promise((res) =>
-                            fs.realpath(entryPath, (err, p) =>
-                              res(err ? undefined : p),
-                            ),
-                          );
-                        }
-                      } else {
-                        // Broken symlink: treat as folder-like so it stays
-                        // visible but flagged.
-                        eentry.isFile = false;
-                        eentry.isBrokenSymlink = true;
-                      }
-                    } catch (_) {
-                      eentry.isFile = false;
-                      eentry.isBrokenSymlink = true;
-                    }
-                  }
-
-                  // Helper function to extract timestamp from various formats
-                  const getTimestamp = (msValue, dateValue) => {
-                    return typeof msValue === "number"
-                      ? msValue
-                      : dateValue && typeof dateValue.getTime === "function"
-                      ? dateValue.getTime()
-                      : dateValue;
-                  };
-
-                  // last modified time (mtime)
-                  eentry.lmdt = getTimestamp(stats.mtimeMs, stats.mtime);
-
-                  // created time: prefer birthtimeMs -> ctimeMs -> fall back to Date objects -> finally lmdt
-                  eentry.cdt =
-                    getTimestamp(stats.birthtimeMs, stats.birthtime) ||
-                    getTimestamp(stats.ctimeMs, stats.ctime) ||
-                    eentry.lmdt;
+            // Several at once: on a network share every call is a round trip
+            const unreadable = new Set();
+            let next = 0;
+            const readNext = async () => {
+              while (next < enhancedEntries.length) {
+                const eentry = enhancedEntries[next++];
+                try {
+                  await readEntryProperties(eentry);
+                } catch (e) {
+                  // Properties unavailable — entry added without stat data
+                  unreadable.add(eentry);
                 }
+              }
+            };
+            await Promise.all(
+              Array.from({ length: MAX_CONCURRENT_STATS }, readNext),
+            );
 
+            // One after the other, to keep the memory use low while indexing
+            for (const eentry of enhancedEntries) {
+              if (unreadable.has(eentry)) {
+                continue;
+              }
+              try {
                 // Handle directory meta
                 if (!eentry.isFile && loadMeta) {
                   await processDirectoryMeta(eentry);
@@ -589,9 +653,8 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
                   );
                 }
               } catch (e) {
-                // Properties unavailable — entry added without stat data
+                // Metadata unavailable — entry added without it
               }
-              enhancedEntries.push(eentry);
             }
 
             // Process meta content
@@ -620,6 +683,11 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
     try {
       // Skip directories — only extract text from files
       if (!eentry.isFile) {
+        return;
+      }
+      // Security: a symlink in a shared folder can point to a private file,
+      // whose text would then be written to the shared .ts folder
+      if (eentry.isSymbolicLink) {
         return;
       }
       // Skip files larger than 128MB to avoid ERR_STRING_TOO_LONG crashes
@@ -758,13 +826,15 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
               "Trying to copy a file: " + sourceFilePath + ". Copying failed",
             );
           } else {
-            fs.copy(sourceFilePath, targetFilePath, (error) => {
-              // TODO https://github.com/jprichardson/node-fs-extra/blob/master/lib/copy/copy.js
-              if (error) {
-                reject(error); //"Copying: " + sourceFilePath + " failed.",
-                return;
-              }
-              resolve([sourceFilePath, targetFilePath]);
+            ensureHiddenMetaFolder(targetFilePath).then(() => {
+              fs.copy(sourceFilePath, targetFilePath, (error) => {
+                // TODO https://github.com/jprichardson/node-fs-extra/blob/master/lib/copy/copy.js
+                if (error) {
+                  reject(error); //"Copying: " + sourceFilePath + " failed.",
+                  return;
+                }
+                resolve([sourceFilePath, targetFilePath]);
+              });
             });
           }
         })
@@ -826,6 +896,7 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
               newFilePath,
               AppConfig.dirSeparator,
             );
+            await ensureHiddenMetaFolder(newFilePath);
             fs.mkdirp(destDirPath, (error) => {
               stat({ path: destDirPath }).then((destDirStat) => {
                 if (!destDirStat) {
@@ -1033,4 +1104,5 @@ function createFsClient(fs, dirSeparator = AppConfig.dirSeparator) {
 
 module.exports = {
   createFsClient,
+  hideFolderOnWindows,
 };

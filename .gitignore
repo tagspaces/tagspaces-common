@@ -11,3 +11,4 @@ testdata
 testContents
 misc
 packages/*/build/
+.DS_Store

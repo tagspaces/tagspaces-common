@@ -321,7 +321,8 @@ describe("io-node unit tests", () => {
       cdt: dir.cdt,
       name: "testContents",
       isFile: false,
-      size: AppConfig.isWin ? 0 : 2496,
+      // differs by file system and by the number of entries in the folder
+      size: fs.lstatSync(dirPath).size,
       lmdt: dir.lmdt,
       path: dirPath,
     });

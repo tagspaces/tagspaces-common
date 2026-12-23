@@ -105,9 +105,24 @@ function s3(location) {
   }
 }
 
+const isValidEncryptionKey = (key) =>
+  new TextEncoder().encode(key).length === 32;
+
+/**
+ * Must be called before anything is written: getEncryptionHeaders ignores an invalid key,
+ * so the content would be stored without the customer key.
+ */
+function assertEncryptionKey(param) {
+  if (param.encryptionKey && !isValidEncryptionKey(param.encryptionKey)) {
+    throw new Error("Encryption key must be exactly 32 bytes");
+  }
+}
+
+/**
+ * @returns {} for an invalid key, so that files stored without encryption stay readable
+ */
 function getEncryptionHeaders(ENCRYPTION_KEY) {
-  if (ENCRYPTION_KEY.length !== 32) {
-    // throw new Error('The encryption key must be 32 characters long.');
+  if (!isValidEncryptionKey(ENCRYPTION_KEY)) {
     return {};
   }
   const encoder = new TextEncoder();
@@ -151,47 +166,46 @@ const getURLforPath = (param, expirationInSeconds = 900) => {
   }
 };
 
+/**
+ * Lists all objects in the meta folder (.ts) of a directory.
+ * Rejects if the listing fails, so callers can tell "no metadata" from "metadata unknown".
+ * @param param
+ * @returns {Promise<TS.FileSystemEntry[]>}
+ */
 const listMetaDirectoryPromise = async (param) => {
   const path = param.path;
-  const bucketName = param.bucketName;
-  const entries = [];
-  let entry;
-
   const params = {
     Delimiter: "/",
     Prefix:
       path !== "/" && path.length > 0
         ? normalizeRootPath(path + "/" + AppConfig.metaFolder + "/")
         : AppConfig.metaFolder + "/",
-    Bucket: bucketName,
-    ...(param.encryptionKey && getEncryptionHeaders(param.encryptionKey)),
+    Bucket: param.bucketName,
   };
+  const s3Client = s3(param.location);
+  const entries = [];
+  let token;
 
-  try {
-    const s3Client = s3(param.location);
-    const command = new ListObjectsV2Command(params);
-    const data = await s3Client.send(command);
-
-    const contents = data.Contents || [];
-    // Handling files
-    contents.forEach((file) => {
-      entry = {};
-      entry.name = file.Key; // extractFileName(file.Key, '/');
-      entry.path = file.Key;
-      entry.isFile = true;
-      entry.size = file.Size;
-      entry.lmdt = Date.parse(file.LastModified);
+  do {
+    const data = await s3Client.send(
+      new ListObjectsV2Command({ ...params, ContinuationToken: token }),
+    );
+    (data.Contents || []).forEach((file) => {
       if (file.Key !== params.Prefix) {
         // skipping the current folder
-        entries.push(entry);
+        entries.push({
+          name: file.Key, // extractFileName(file.Key, '/');
+          path: file.Key,
+          isFile: true,
+          size: file.Size,
+          lmdt: Date.parse(file.LastModified),
+        });
       }
     });
+    token = data.IsTruncated ? data.NextContinuationToken : undefined;
+  } while (token);
 
-    return entries;
-  } catch (err) {
-    console.warn("Error listing meta directory " + path, err);
-    return entries; // returning results even if any promise fails
-  }
+  return entries;
 };
 
 /**
@@ -222,7 +236,13 @@ const listDirectoryPromise = (
 
     let metaContent;
     if (loadMeta) {
-      metaContent = await listMetaDirectoryPromise(param);
+      try {
+        metaContent = await listMetaDirectoryPromise(param);
+      } catch (err) {
+        // the files are still listed, only without their metadata
+        console.warn("Error listing meta directory " + path, err);
+        metaContent = [];
+      }
     }
 
     const params = {
@@ -671,6 +691,32 @@ const loadTextFilePromise = (param, isPreview) =>
   getFileContentPromise(param, "text", isPreview);
 
 /**
+ * Loads a metadata file. Unlike loadTextFilePromise it rejects if the file cannot be read.
+ * @param param
+ * @returns {Promise<string | undefined>} undefined if the file does not exist
+ */
+async function loadMetaFilePromise(param) {
+  const command = new GetObjectCommand({
+    Bucket: param.bucketName,
+    Key: normalizeRootPath(param.path),
+    ResponseCacheControl: "no-cache",
+    ...(param.encryptionKey && getEncryptionHeaders(param.encryptionKey)),
+  });
+  try {
+    const data = await s3(param.location).send(command);
+    return await data.Body.transformToString("utf-8");
+  } catch (err) {
+    if (
+      err.name === "NoSuchKey" ||
+      (err.$metadata && err.$metadata.httpStatusCode === 404)
+    ) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+/**
  * Use only for files (will not work for dirs)
  * @param param
  * @param type text | arraybuffer
@@ -740,6 +786,7 @@ const saveFilePromise = (param, content, overWrite, mode) =>
       reject(new Error("content is undefined"));
       return;
     }
+    assertEncryptionKey(param); // a throw rejects the promise
 
     const path = param.path;
     const bucketName = param.bucketName;
@@ -857,6 +904,7 @@ async function saveBinaryFilePromise(
   if (content === undefined) {
     throw new Error("content is undefined");
   }
+  assertEncryptionKey(param);
 
   const filePath = tsPaths.normalizePath(normalizeRootPath(param.path));
   const bucketName = param.bucketName;
@@ -930,6 +978,7 @@ function uploadFileByMultiPart(
   onAbort,
 ) {
   return new Promise((resolve, reject) => {
+    assertEncryptionKey(param);
     isFileExist(param)
       .then((isFileExists) => {
         const isNewFile = !isFileExists;
@@ -1019,6 +1068,7 @@ function uploadPart(param, chunk, partNumber, uploadId) {
       Key: param.path,
       PartNumber: partNumber,
       UploadId: uploadId,
+      ...(param.encryptionKey && getEncryptionHeaders(param.encryptionKey)),
     };
     const command = new UploadPartCommand(params);
     s3(param.location)
@@ -1041,6 +1091,7 @@ function createMultipartUpload(param) {
   const params = {
     Bucket: param.bucketName,
     Key: param.path,
+    ...(param.encryptionKey && getEncryptionHeaders(param.encryptionKey)),
   };
   const command = new CreateMultipartUploadCommand(params);
   return s3(param.location)
@@ -1101,7 +1152,8 @@ function abortMultipartUpload(param, uploadId) {
  * @param param = { path: newDirectory/ }
  * @returns {Promise<>}
  */
-function createDirectoryPromise(param) {
+async function createDirectoryPromise(param) {
+  assertEncryptionKey(param);
   const dirPath = tsPaths.normalizePath(normalizeRootPath(param.path)) + "/";
   console.log("Creating directory: " + dirPath);
 
@@ -1141,7 +1193,8 @@ function createDirectoryPromise(param) {
  * @param newFilePath
  * @returns {Promise<>}
  */
-function copyFilePromise(param, newFilePath) {
+async function copyFilePromise(param, newFilePath) {
+  assertEncryptionKey(param);
   const nFilePath = tsPaths.normalizePath(normalizeRootPath(param.path));
   const nNewFilePath = tsPaths.normalizePath(normalizeRootPath(newFilePath));
   console.log("Copying file: " + nFilePath + " to " + nNewFilePath);
@@ -1177,7 +1230,8 @@ function copyFilePromise(param, newFilePath) {
  * Renames a given file (tested)
  * TODO for web minio copyObject -> The request signature we calculated does not match the signature you provided. Check your key and signing method.
  */
-function renameFilePromise(param, newFilePath, onProgress = undefined) {
+async function renameFilePromise(param, newFilePath, onProgress = undefined) {
+  assertEncryptionKey(param);
   const nFilePath = tsPaths.normalizePath(normalizeRootPath(param.path));
   const nNewFilePath = tsPaths.normalizePath(normalizeRootPath(newFilePath));
   console.log("Renaming file: " + nFilePath + " to " + newFilePath);
@@ -1249,7 +1303,8 @@ function renameDirectoryPromise(param, newDirName, onProgress) {
  * @param newDirPath = /root2/dir
  * @returns {Promise<*[]>}
  */
-function moveDirectoryPromise(param, newDirPath, onProgress) {
+async function moveDirectoryPromise(param, newDirPath, onProgress) {
+  assertEncryptionKey(param);
   console.log("Move directory: " + param.path + " to " + newDirPath);
   return getDirectoryPrefixes(param).then((prefixes) =>
     copyDirectoryInternal(param, newDirPath, prefixes, onProgress).then(() =>
@@ -1258,7 +1313,8 @@ function moveDirectoryPromise(param, newDirPath, onProgress) {
   );
 }
 
-function copyDirectoryPromise(param, newDirPath, onProgress = undefined) {
+async function copyDirectoryPromise(param, newDirPath, onProgress = undefined) {
+  assertEncryptionKey(param);
   return getDirectoryPrefixes(param).then((prefixes) =>
     copyDirectoryInternal(param, newDirPath, prefixes, onProgress),
   );
@@ -1457,6 +1513,7 @@ module.exports = {
   isFileExist,
   getPropertiesPromise,
   loadTextFilePromise,
+  loadMetaFilePromise,
   getFileContentPromise,
   saveBinaryFilePromise,
   uploadFileByMultiPart,

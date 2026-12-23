@@ -10,6 +10,9 @@ const {
   extractAndSavePdf,
 } = require("@tagspaces/tagspaces-common-node");
 const {
+  hideFolderOnWindows,
+} = require("@tagspaces/tagspaces-common/io-fsclient");
+const {
   walkDirectory,
   isThumbGenSupportedFileType,
 } = require("@tagspaces/tagspaces-common/utils-io");
@@ -71,9 +74,8 @@ function generateThumbnail(fsEntry, generatePdf) {
     if (!fs.existsSync(dirName)) {
       fs.mkdirSync(dirName, { recursive: true });
       if (AppConfig.isWin) {
-        execFile("attrib", ["+h", dirName], (err, stdout) => {
-          if (err) console.error(err);
-        });
+        // path.join: attrib takes "/" for the start of an option
+        hideFolderOnWindows(path.join(pathParts.dir, AppConfig.metaFolder));
       }
     }
     const thumbName = dirName + pathParts.base + AppConfig.thumbFileExt;

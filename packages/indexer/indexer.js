@@ -82,6 +82,14 @@ function isMetaFolderPath(path) {
 }
 
 /**
+ * Symlinked files are left out of the index: the link can point to a file
+ * outside of the location, which must not end up in a shared .ts folder.
+ */
+function isSymlinkedFile(entry) {
+  return !!(entry.isFile && entry.isSymbolicLink);
+}
+
+/**
  * @param param param.listDirectoryPromise function is required, add getFileContentPromise function to get meta in index
  * @param mode  ['extractTextContent', 'extractLinks', 'extractThumbURL', 'extractThumbPath']
  * @param ignorePatterns: Array<string>
@@ -121,6 +129,7 @@ function createIndex(
       ...(extractPDFcontent && { extractText: extractPDFcontent }),
     },
     async (fileEntry) => {
+      if (isSymlinkedFile(fileEntry)) return;
       counter += 1;
       directoryIndex.push(getIndexedEntry(fileEntry, path));
       if (onProgress) {
@@ -207,6 +216,8 @@ function createIncrementalIndex(
       mode: [], // Empty mode = stat only, fast
     },
     async (fileEntry) => {
+      // An older index can contain it, it is then counted as deleted
+      if (isSymlinkedFile(fileEntry)) return;
       const relativePath = cleanRootPath(fileEntry.path, rootPath);
       const existing = existingMap.get(relativePath);
       if (!existing) {
