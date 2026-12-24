@@ -27,6 +27,13 @@ const {
   loadJSONString,
 } = require("@tagspaces/tagspaces-common/utils-io");
 
+// limit of S3 for one DeleteObjects request
+const MAX_DELETE_OBJECTS = 1000;
+
+// Servers which keep the objects in a file system (e.g. S3Proxy) find the marker
+// object `dir/` also as `dir`. Only this type tells that it is not a file.
+const DIRECTORY_CONTENT_TYPE = "application/x-directory";
+
 const locationsCache = [];
 const awsRegions = [
   "us-central-1",
@@ -618,12 +625,13 @@ function getPropertiesPromise(param) {
       s3Client
         .send(headCommand)
         .then((data) => {
-          const isFile = !path.endsWith("/");
+          const isFile =
+            !path.endsWith("/") && data.ContentType !== DIRECTORY_CONTENT_TYPE;
           resolve({
             name: isFile
               ? tsPaths.extractFileName(path)
               : tsPaths.extractDirectoryName(path),
-            isFile: !path.endsWith("/"),
+            isFile,
             size: data.ContentLength,
             isEncrypted: !!param.encryptionKey, //data.SSECustomerAlgorithm === 'AES256',
             lmdt:
@@ -873,6 +881,10 @@ function saveTextFilePromise(param, content, overWrite) {
   return saveFilePromise(param, content, overWrite, "text");
 }
 
+/**
+ * Turns a path into an object key. The path is not decoded: `%20` in a key is
+ * part of the file name, decoding it would address another object.
+ */
 function normalizeRootPath(filePath) {
   if (!filePath) {
     return filePath;
@@ -882,12 +894,7 @@ function normalizeRootPath(filePath) {
   if (filePath.indexOf("/") === 0) {
     filePath = filePath.substr(1);
   }
-  try {
-    return decodeURIComponent(filePath);
-  } catch (e) {
-    console.error("Failed to decode URI component:", e);
-    return filePath; // Return the original path if decoding fails
-  }
+  return filePath;
 }
 
 /**
@@ -1410,27 +1417,36 @@ function deleteDirectoryPromise(param) {
   );
 }
 
+/**
+ * Rejects if anything of the directory could not be deleted, otherwise a failed
+ * delete or move would be reported as successful.
+ */
 async function deleteDirectoryInternal(param, prefixes) {
-  if (prefixes.length > 0) {
-    const deleteParams = {
-      Bucket: param.bucketName,
-      Delete: { Objects: prefixes },
-    };
+  const keys = new Set(prefixes.map(({ Key }) => Key));
+  // the marker object of the directory itself, not every server lists it
+  const dirKey = tsPaths.normalizePath(normalizeRootPath(param.path)) + "/";
+  if (dirKey !== "/") {
+    keys.add(dirKey);
+  }
+  // Content before its directory: servers which keep the objects in a file
+  // system refuse to delete a directory that is not empty.
+  const objects = [...keys]
+    .sort((a, b) => b.length - a.length)
+    .map((Key) => ({ Key }));
 
-    try {
-      const deleteCommand = new DeleteObjectsCommand(deleteParams);
-      return await s3(param.location).send(deleteCommand);
-    } catch (e) {
-      console.error(e);
-      return Promise.resolve();
+  for (let i = 0; i < objects.length; i += MAX_DELETE_OBJECTS) {
+    const result = await s3(param.location).send(
+      new DeleteObjectsCommand({
+        Bucket: param.bucketName,
+        Delete: { Objects: objects.slice(i, i + MAX_DELETE_OBJECTS) },
+      }),
+    );
+    if (result.Errors && result.Errors.length > 0) {
+      const { Key, Code, Message } = result.Errors[0];
+      throw new Error(
+        "Deleting " + Key + " failed: " + (Message || Code || "unknown error"),
+      );
     }
-  } else {
-    const deleteParams = {
-      Bucket: param.bucketName,
-      Key: param.path,
-    };
-    const deleteCommand = new DeleteObjectCommand(deleteParams);
-    return s3(param.location).send(deleteCommand);
   }
 }
 
