@@ -12,7 +12,7 @@
   "scripts": {
     "build:dev": "webpack --config webpack.config.js --mode development",
     "build": "npx rimraf build && npx cross-env NODE_ENV=production webpack --config webpack.config.js --mode production",
-    "test": "npx cross-env NODE_OPTIONS=--experimental-vm-modules jest",
+    "test": "npm run build && npx cross-env NODE_OPTIONS=--experimental-vm-modules jest",
     "npmpack": "npm run build && npx shx cp -rL build/** ../../../tagspaces/release/app/node_modules/@tagspaces/tagspaces-ws/",
     "pkg-publish": "npm run build && npm publish --access public"
   },

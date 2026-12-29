@@ -20,8 +20,10 @@ Execute Lerna's publishing script
 
     npm run-script test
 
-### module workers Node scripts
+### Command line tool
 
-To generate thumbnails run script with arguments folders array for example:
+Thumbnails, search indexes and tags can be created with the `tscmd` tool, for example:
 
-`node generatethumbs.js -pdf true /Users/Bob/Pictures/testFolder1 /Users/Bob/Pictures/testFolder2`
+    npx @tagspaces/shell thumbgen --pdf /Users/Bob/Pictures/testFolder1 /Users/Bob/Pictures/testFolder2
+
+See [packages/tagspaces-cli/README.md](packages/tagspaces-cli/README.md) for all commands.

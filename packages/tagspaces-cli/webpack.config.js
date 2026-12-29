@@ -1,5 +1,6 @@
 const { join, resolve } = require("path");
 var webpack = require("webpack");
+const CopyPdfWorkerPlugin = require("@tagspaces/tagspaces-pdf-extraction/src/copy-pdf-worker-plugin");
 
 // package.json contains the version number of the dependencies
 // that we want to make external.  Parsing the package.json
@@ -61,6 +62,7 @@ module.exports = (env, argv) => {
       new webpack.IgnorePlugin({
         resourceRegExp: /^fsevents$/,
       }),
+      new CopyPdfWorkerPlugin(),
     ],
     target: "node",
 

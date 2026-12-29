@@ -17,30 +17,40 @@ Monorepo of shared libraries for [TagSpaces](https://github.com/nicoth-in/tagspa
 | ------------------ | --------------------------------------------------------------------- |
 | `common`           | Core utilities: paths, misc helpers, AppConfig, io-fsclient, utils-io |
 | `common-node`      | Node.js filesystem I/O (wraps io-fsclient with fs-extra)              |
-| `common-capacitor` | Mobile I/O via Capacitor 6 (replaces Cordova)                         |
-| `common-cordova`   | Legacy mobile I/O (deprecated)                                        |
 | `common-aws3`      | S3 object store I/O via AWS SDK v3                                    |
 | `indexer`          | Directory indexing, search index creation/persistence                 |
-| `tagspaces-ws`     | WebSocket server                                                      |
+| `tagspaces-ws`     | Electron worker process for indexing and thumbnails                   |
+| `tagspaces-search` | Search and filtering over the index (Fuse.js)                         |
+| `workers`          | Thumbnail generation for files and folders on disk                    |
+| `thumbgen-image`   | Image thumbnail encoding via `wasm-vips`                              |
+| `pdf-extraction`   | PDF text extraction via `pdfjs-dist`                                  |
+| `metacleaner`      | Finds and removes orphaned sidecar files and thumbnails               |
 | `tagspaces-cli`    | CLI tool for thumbnails, indexing, tagging, descriptions              |
+
+Mobile I/O (`io-capacitor.ts`) lives in the main TagSpaces app. Retired packages
+(Cordova, WebDAV, CodeMirror, platforms, …) are kept in `deprecated/` and are not
+part of the workspace.
 
 ## Testing
 
 ```bash
 npm test                  # Run all test suites
 npm run test-common       # common package (paths, misc, utils-io, AppConfig)
-npm run test-capacitor    # Capacitor I/O (mocked, no device needed)
 npm run test-indexer      # Indexer (requires S3 mock server, auto-started)
 npm run test-node         # Node.js I/O
 npm run test-aws          # S3 object store
-npm run test-webdav       # WebDAV (not in default test suite)
+npm run test-search       # Search and filters
+npm run test-thumbgen     # Image thumbnails
+npm run test-pdf-extraction # PDF text extraction
+npm run test-ws           # Electron worker (builds the bundle first)
+npm run test-cli          # CLI (builds the bundle first)
 ```
 
-- Tests live inside their respective packages (e.g., `packages/common/*.test.js`, `packages/indexer/indexer.test.js`, `packages/common-capacitor/io-capacitor.test.js`)
-- Some legacy tests remain in `__tests__/` (aws, node, webdav, platforms)
+- Tests live inside their respective packages (e.g., `packages/common/*.test.js`, `packages/indexer/indexer.test.js`)
+- The AWS and Node.js I/O tests are in the root `__tests__/`
 - The indexer and AWS tests auto-start a local S3 mock server (s3rver) via jest `globalSetup`/`globalTeardown`
-- Capacitor tests mock all native plugins and run in plain Node.js
-- Jest configs: each package with tests has its own `jest.config.js`; legacy configs at root (`jest.config.unit.js`, `jest.config.node.unit.js`, `jest.config.webdav.unit.js`)
+- **Bundles need their own tests.** Source-level tests resolve files through the workspace, so they pass even when the shipped bundle lacks a file. `tagspaces-cli/__test__/unit/package.test.js` runs only the files npm would publish, outside the repo; `tagspaces-ws/__tests__/bundle.test.js` runs the built worker. Extend these when a feature loads a file at runtime
+- Jest configs: each package with tests has its own `jest.config.js`; legacy configs at root (`jest.config.unit.js`, `jest.config.node.unit.js`)
 
 ## Linking for local development
 
@@ -113,7 +123,7 @@ Uses **pdfjs-dist** (same library as the renderer's viewer). Replaced `pdf2json`
 
 - **Buffer vs Uint8Array**: Node's `Buffer` extends `Uint8Array`, but pdfjs explicitly rejects Buffer. Check `Buffer.isBuffer(x)` FIRST, then convert via `new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)`.
 - **Webpack rewrites `require.resolve()`** at compile time to a relative string. For the bundled WS, use `path.join(__dirname, "pdf.worker.mjs")` instead.
-- **Worker file**: pdfjs spawns a "fake worker" in Node by dynamically importing `pdf.worker.mjs`. In webpack bundles, the worker must be copied next to the bundle — the WS webpack config has an inline `CopyPdfWorkerPlugin` for this.
+- **Worker file**: pdfjs spawns a "fake worker" in Node by dynamically importing `pdf.worker.mjs`. Every webpack bundle that includes this package must ship that file next to it: add `pdf-extraction/src/copy-pdf-worker-plugin.js` to its webpack config (the CLI and WS do). Without it the bundle still runs, but skips the text of every PDF.
 - **Unhandled rejections**: `loadingTask.promise` can emit rejections even after we handle the main one. Attach a defensive `.catch(() => {})`.
 - **Early validation**: check magic bytes (`%PDF-`) before passing to pdfjs, and size cap at 128 MB.
 

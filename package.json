@@ -5,7 +5,6 @@
   "author": "TagSpaces Authors <contact@tagspaces.org>",
   "license": "MIT",
   "scripts": {
-    "start": "cd ./packages/md-sample && npm run start-only",
     "npm-install": "npx cross-env PD_PLATFORM=node npm install",
     "lerna-clean": "npx lerna clean -y",
     "lerna-version": "npx lerna version",
@@ -17,9 +16,7 @@
     "test-pdf-extraction": "npx cross-env NODE_OPTIONS=--experimental-vm-modules jest --colors --config=./packages/pdf-extraction/jest.config.js",
     "test-aws": "npm install && jest --config=jest.config.unit.js ./__tests__/common-aws/unit/io-objectstore.test.js",
     "test-indexer": "jest --config=./packages/indexer/jest.config.js",
-    "test-webdav": "npx cross-env PD_PLATFORM=web npm install && jest --config=jest.config.webdav.unit.js ./__tests__/common-webdav/unit/io-webdav.test.js",
     "test-node": "npx cross-env PD_PLATFORM=node npm install && jest --config=jest.config.node.unit.js ./__tests__/common-node/unit/io-node.test.js",
-    "test-platform-io-node": "npm install && jest --runInBand --detectOpenHandles --config=jest.config.node.unit.js ./__tests__/platforms/unit/platform-io.test.js",
     "test-common": "jest --colors --config=./packages/common/jest.config.js",
     "test-thumbgen": "jest --colors --config=./packages/thumbgen-image/jest.config.js",
     "test-ws": "npm --prefix ./packages/tagspaces-ws run test",
