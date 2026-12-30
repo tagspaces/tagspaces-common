@@ -97,6 +97,97 @@ test("getPropertiesPromiseDir", async () => {
   expect(dir.isFile).toBe(false);
 });
 
+describe("getPropertiesPromise with similar names", () => {
+  const getProperties = (path) =>
+    getPropertiesPromise({ path, bucketName: "bucket1", location });
+
+  test("returns false for a missing file if another name starts with it", async () => {
+    await createFile(location, "dir/report.txt.bak");
+
+    expect(await getProperties("dir/report.txt")).toBe(false);
+  });
+
+  test("returns false for a missing folder if another name starts with it", async () => {
+    await createFile(location, "dir/photos2/img.txt");
+
+    expect(await getProperties("dir/photos")).toBe(false);
+    expect(await getProperties("dir/photos/")).toBe(false);
+  });
+
+  // S3 lists docs.txt before docs/
+  test("finds a folder without a slash at the end next to a similar file", async () => {
+    await createFile(location, "dir/docs.txt");
+    await createFile(location, "dir/docs/readme.txt");
+
+    const dir = await getProperties("dir/docs");
+    expect(dir.isFile).toBe(false);
+    expect(dir.name).toBe("docs");
+  });
+
+  test("finds a folder that has only subfolders", async () => {
+    await createFile(location, "dir/parent/child/readme.txt");
+
+    expect((await getProperties("dir/parent/")).isFile).toBe(false);
+  });
+});
+
+describe("getPropertiesPromise with an encryption key", () => {
+  const encryptionKey = "12345678901234567890123456789012";
+  const otherKey = "abcdefghijklmnopqrstuvwxyz123456";
+
+  test("returns the properties of a file encrypted with this key", async () => {
+    const param = {
+      path: "dir/test_encrypted.txt",
+      bucketName: "bucket1",
+      location,
+      encryptionKey,
+    };
+    await saveFilePromise(param, "secret");
+
+    const file = await getPropertiesPromise(param);
+    expect(file.isFile).toBe(true);
+    expect(file.isEncrypted).toBe(true);
+  });
+
+  // true means: the file exists, but it can't be read with this key
+  test("returns true for an encrypted file if the key is missing or wrong", async () => {
+    const param = {
+      path: "dir/test_encrypted2.txt",
+      bucketName: "bucket1",
+      location,
+    };
+    await saveFilePromise({ ...param, encryptionKey }, "secret");
+
+    expect(await getPropertiesPromise(param)).toBe(true);
+    expect(
+      await getPropertiesPromise({ ...param, encryptionKey: otherKey })
+    ).toBe(true);
+  });
+
+  test("returns true for a file that is not encrypted", async () => {
+    const param = await createFile(location, "dir/test_not_encrypted.txt");
+
+    expect(await getPropertiesPromise({ ...param, encryptionKey })).toBe(true);
+  });
+
+  test("returns a folder that is not encrypted as folder", async () => {
+    const param = await createDir(location, "dir/subdir_not_encrypted/");
+
+    const dir = await getPropertiesPromise({ ...param, encryptionKey });
+    expect(dir.isFile).toBe(false);
+  });
+
+  test("returns false for a missing file", async () => {
+    const file = await getPropertiesPromise({
+      path: "dir/test_missing.txt",
+      bucketName: "bucket1",
+      location,
+      encryptionKey,
+    });
+    expect(file).toBe(false);
+  });
+});
+
 test("loadTextFilePromise/getFileContentPromise", async () => {
   const fileContent = "file content";
   const param = await createFile(location, "dir/test_props.txt", fileContent);

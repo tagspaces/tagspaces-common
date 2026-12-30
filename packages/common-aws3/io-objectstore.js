@@ -14,6 +14,7 @@ const {
 } = require("@aws-sdk/client-s3");
 const { Upload } = require("@aws-sdk/lib-storage");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+const encodeS3URI = require("./encodeS3URI");
 const CryptoJS = require("crypto-js");
 const { v1: uuidv1 } = require("uuid");
 const tsPaths = require("@tagspaces/tagspaces-common/paths");
@@ -641,45 +642,52 @@ function getPropertiesPromise(param) {
             path,
           });
         })
-        .catch((err) => {
-          if (err && err.name === "400") {
-            // encryption error
-            resolve(true);
-          } else {
-            // Workaround for checking if a folder exists on S3
-            const listParams = {
-              Bucket: bucketName,
-              Prefix: path,
-              MaxKeys: 1,
-              Delimiter: "/",
-            };
-            const listCommand = new ListObjectsV2Command(listParams);
+        .catch(async () => {
+          // Workaround for checking if a folder exists on S3
+          const folderPath = path.endsWith("/") ? path : path + "/";
+          const isInFolder = (name) => name.startsWith(folderPath);
+          const listFirstName = async (prefix) => {
+            const listData = await s3Client.send(
+              new ListObjectsV2Command({
+                Bucket: bucketName,
+                Prefix: prefix,
+                MaxKeys: 1,
+                Delimiter: "/",
+              }),
+            );
+            return [
+              ...(listData.Contents || []).map((file) => file.Key),
+              ...(listData.CommonPrefixes || []).map((dir) => dir.Prefix),
+            ];
+          };
 
-            s3Client
-              .send(listCommand)
-              .then((listData) => {
-                const folderExists =
-                  (listData && listData.KeyCount && listData.KeyCount > 0) ||
-                  (listData &&
-                    listData.CommonPrefixes &&
-                    listData.CommonPrefixes.length > 0);
-
-                if (folderExists) {
-                  resolve({
-                    name: tsPaths.extractDirectoryName(path),
-                    isFile: false,
-                    size: 0,
-                    lmdt: undefined,
-                    path: path,
-                  });
-                } else {
-                  resolve(false);
-                }
-              })
-              .catch((e) => {
-                console.error(e);
-                resolve(false);
+          try {
+            let names = await listFirstName(path);
+            if (path !== folderPath && names.includes(path)) {
+              // The file exists, but it is not readable with this encryption key.
+              // Not checked by the error: its name depends on the SDK version.
+              resolve(true);
+              return;
+            }
+            if (names.length > 0 && !names.some(isInFolder)) {
+              // Only a similar name was found, like docs.txt or docs-old/ for
+              // docs. It is listed before docs/, so the folder can still exist
+              names = await listFirstName(folderPath);
+            }
+            if (names.some(isInFolder)) {
+              resolve({
+                name: tsPaths.extractDirectoryName(path),
+                isFile: false,
+                size: 0,
+                lmdt: undefined,
+                path: path,
               });
+            } else {
+              resolve(false);
+            }
+          } catch (e) {
+            console.error(e);
+            resolve(false);
           }
         });
     });
@@ -1223,8 +1231,9 @@ async function copyFilePromise(param, newFilePath) {
     }
     const copyParams = {
       Bucket: param.bucketName,
-      CopySource: encodeURI(param.bucketName + "/" + nFilePath), //encodeS3URI
-      Key: nNewFilePath, //encodeS3URI
+      // encodeURI is not enough: S3 reads a plus sign here as a space
+      CopySource: encodeS3URI(param.bucketName + "/" + nFilePath),
+      Key: nNewFilePath,
       ...encryptionParams,
     };
     const command = new CopyObjectCommand(copyParams);
@@ -1260,8 +1269,9 @@ async function renameFilePromise(param, newFilePath, onProgress = undefined) {
   }
   const copyParams = {
     Bucket: param.bucketName,
-    CopySource: encodeURI(param.bucketName + "/" + nFilePath), // encodeS3URI(nFilePath),
-    Key: nNewFilePath, //encodeS3URI
+    // encodeURI is not enough: S3 reads a plus sign here as a space
+    CopySource: encodeS3URI(param.bucketName + "/" + nFilePath),
+    Key: nNewFilePath,
     ...encryptionParams,
   };
   const copyCommand = new CopyObjectCommand(copyParams);

@@ -12,9 +12,9 @@
     "pkg-publish": "npm run clean-install && npm publish --access public"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.996.0",
-    "@aws-sdk/lib-storage": "3.996.0",
-    "@aws-sdk/s3-request-presigner": "3.996.0",
+    "@aws-sdk/client-s3": "3.1197.0",
+    "@aws-sdk/lib-storage": "3.1197.0",
+    "@aws-sdk/s3-request-presigner": "3.1197.0",
     "@tagspaces/tagspaces-common": "^4.9.4",
     "crypto-js": "4.2.0",
     "picomatch": "^3.0.1",

@@ -1,4 +1,6 @@
 const S3rver = require("s3rver");
+require("./S3rverCopySource");
+require("./S3rverEncryption");
 const path = require("path");
 
 global.S3instance = new S3rver({
