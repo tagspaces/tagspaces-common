@@ -195,6 +195,22 @@ test("loadTextFilePromise/getFileContentPromise", async () => {
   expect(content).toBe(fileContent);
 });
 
+test("saveFilePromise/saveTextFilePromise reject if the save fails", async () => {
+  const { saveTextFilePromise } = require("@tagspaces/tagspaces-common-aws3");
+  const param = {
+    path: "dir/test_failed.txt",
+    bucketName: "missing-bucket",
+    location,
+  };
+
+  await expect(saveFilePromise(param, "content")).rejects.toMatchObject({
+    name: "NoSuchBucket",
+  });
+  await expect(saveTextFilePromise(param, "content")).rejects.toMatchObject({
+    name: "NoSuchBucket",
+  });
+});
+
 test("saveBinaryFilePromise", async () => {
   const filePath = "dir/img.jpg";
   const param = {
@@ -211,6 +227,20 @@ test("saveBinaryFilePromise", async () => {
 
 test("createDirectoryPromise", async () => {
   await createDir(location, "dir/new_dir");
+});
+
+test("createDirectoryPromise succeeds if only tsm.json can't be saved", async () => {
+  const bucketPath = pathJs.join(__dirname, "..", "buckets", "bucket1");
+  const dirPath = pathJs.join(bucketPath, "dir", "dir_no_meta");
+  // a file in place of the .ts folder, so the mock server can't save into it
+  fs.mkdirSync(dirPath, { recursive: true });
+  fs.writeFileSync(pathJs.join(dirPath, ".ts"), "");
+
+  const param = { path: "dir/dir_no_meta", bucketName: "bucket1", location };
+  expect(await createDirectoryPromise(param)).toBe("dir/dir_no_meta/");
+
+  expectFileExist("dir/dir_no_meta/.ts/tsm.json", false);
+  expect((await getPropertiesPromise(param)).isFile).toBe(false);
 });
 
 test("copyFilePromise", async () => {

@@ -794,7 +794,7 @@ function getFileContentPromise(param, type = "text", isPreview = false) {
  * @param content string if undefined reject error
  * @param overWrite
  * @param mode
- * @returns {Promise<{path: *, lmdt: S3.LastModified, isFile: boolean, size: S3.ContentLength, name: (*|string)} | boolean>}
+ * @returns {Promise<{path: *, lmdt: S3.LastModified, isFile: boolean, size: S3.ContentLength, name: (*|string)}>} rejects if it is not saved
  */
 const saveFilePromise = (param, content, overWrite, mode) =>
   new Promise((resolve, reject) => {
@@ -857,7 +857,7 @@ const saveFilePromise = (param, content, overWrite, mode) =>
         })
         .catch((err) => {
           console.error("Error upload " + filePath, err);
-          resolve(false);
+          reject(err);
         });
     };
 
@@ -1193,7 +1193,9 @@ async function createDirectoryPromise(param) {
         { ...param, path: metaFilePath },
         metaContent,
         false,
-      ).then(() => dirPath);
+      )
+        .catch(() => undefined) // already logged, the folder itself exists
+        .then(() => dirPath);
     })
     .catch((err) => {
       console.error("Error creating directory: " + dirPath, err);
